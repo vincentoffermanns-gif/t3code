@@ -335,6 +335,9 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import * as ServerSettings from "../serverSettings.ts";
 import {
   explicitLimitResume,
+  fallbackProject,
+  LIMIT_FALLBACK_PREFIX,
+  limitFallbackCommand,
   limitRecoveryCommand,
   MAX_OVERDUE_ARM_MS,
 } from "./usageLimitRecovery.ts";
@@ -9590,6 +9593,45 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (command.manualContinuationOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.manualContinuationOfRunId);
       const failure = latestRootProviderFailure(source ?? null, projection.turnItems);
+      if (command.commandId.startsWith(LIMIT_FALLBACK_PREFIX)) {
+        const project = Option.getOrNull(yield* fallbackProject.pipe(Effect.orDie));
+        const preferences = yield* serverSettings.getSettings.pipe(mapDispatchError(command));
+        const expected =
+          project === null
+            ? null
+            : limitFallbackCommand(
+                threadShellFromProjection(projection),
+                command.manualContinuationOfRunId,
+                project,
+                preferences.fallbackModelSelection,
+                DateTime.toEpochMillis(yield* DateTime.now),
+              );
+        const sourceAdapter =
+          expected === null || !source
+            ? null
+            : yield* providerAdapters
+                .get(source.providerInstanceId)
+                .pipe(Effect.orElseSucceed(() => null));
+        if (
+          expected === null ||
+          expected.commandId !== command.commandId ||
+          command.modelSelection === undefined ||
+          !modelSelectionsEqual(expected.modelSelection, command.modelSelection) ||
+          source === undefined ||
+          source.providerInstanceId !== projection.thread.providerInstanceId ||
+          (sourceAdapter?.driver !== "claudeAgent" && sourceAdapter?.driver !== "codex") ||
+          failure?.class !== "usage_limit" ||
+          projection.runs.some((run) => isActiveRun(run) || run.status === "queued") ||
+          (yield* stopReachedRun(command, command.threadId, source.id))
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "Automatic usage-limit handoff is no longer available for this run.",
+          });
+        }
+      }
+
       if (
         command.dispatchMode.type !== "start_immediately" ||
         source === undefined ||
@@ -10375,7 +10417,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : {
             source: { kind: "system" as const },
             outcome: "updated" as const,
-            summary: "Resumed thread",
+            summary: command.commandId.startsWith(LIMIT_FALLBACK_PREFIX)
+              ? "Resumed thread on fallback after usage limit"
+              : "Resumed thread",
           };
     const dispatchText =
       command.manualContinuationOfRunId !== undefined
