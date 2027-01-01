@@ -11,7 +11,12 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { routineSpan } from "@t3tools/shared/observability";
-import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import {
+  approvedFallbackModel,
+  fallbackConfig,
+  limitFallbackCommand,
+  limitRecoveryCommand,
+} from "./usageLimitRecovery.ts";
 
 // Events that can make a thread a candidate or change its command; streaming items cannot.
 const affectsLimitRecovery = (event: OrchestrationV2DomainEvent) =>
@@ -34,6 +39,8 @@ const makeSweep = Effect.gen(function* () {
     ),
   );
   yield* forkParked(Stream.runForEach(settings.streamChanges, () => due.invalidate));
+  const config = yield* fallbackConfig.pipe(Effect.orDie);
+  const fallbackScope = { project: config.project, startedAt: yield* DateTime.now };
   return Effect.fn("UsageLimitRecoveryWorker.sweep", { attributes: routineSpan })(function* () {
     const now = yield* DateTime.now;
     const nowMs = DateTime.toEpochMillis(now);
@@ -46,6 +53,41 @@ const makeSweep = Effect.gen(function* () {
       snooze: preferences.snoozeLimitedThreads,
     });
     let acted = false;
+    const selection = approvedFallbackModel(config, preferences.fallbackModelSelection);
+    if (selection !== null) {
+      const limited = yield* projections.getLimitRecoveryCandidates({
+        fallbackScope,
+        now,
+        activeLimitsOnly: true,
+        autoResume: false,
+        snooze: false,
+      });
+      for (const candidate of limited) {
+        if (candidate.latestRunId === null) continue;
+        const thread = yield* projections.getThreadShell(candidate.id);
+        const command =
+          thread === null
+            ? null
+            : limitFallbackCommand(
+                thread,
+                candidate.latestRunId,
+                fallbackScope.project,
+                selection,
+                nowMs,
+              );
+        if (command === null) continue;
+        yield* threads.dispatch(command).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("orchestration-v2.limit-fallback.dispatch-failed", {
+              threadId: candidate.id,
+              runId: candidate.latestRunId,
+              cause,
+            }),
+          ),
+        );
+      }
+    }
+
     for (const thread of candidates) {
       const command = limitRecoveryCommand(
         thread,

@@ -12,6 +12,7 @@ import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestratio
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -706,3 +707,190 @@ describe("limitRecoveryCommand arming", () => {
       }),
   );
 });
+
+it.effect.each(["claudeAgent", "codex"] as const)(
+  "hands off a failed %s run in the same thread before the quota resets",
+  (sourceKind) =>
+    Effect.gen(function* () {
+      const cwd = yield* checkpointWorkspace("usage-limit-fallback");
+      const source = ProviderInstanceId.make(sourceKind);
+      const target = ProviderInstanceId.make("opencode");
+      const other = ProviderInstanceId.make("unapproved-opencode");
+      const driver = ProviderDriverKind.make(sourceKind);
+      const projectId = ProjectId.make("project:approved-fallback");
+      const threadId = ThreadId.make("thread:approved-fallback");
+      const modelSelection = { instanceId: target, model: "freellmapi/kilo-free" };
+      const starts: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
+      const adapter = (instanceId: ProviderInstanceId, kind: ProviderDriverKind, model: string) =>
+        McpToolkitSupport.makeScriptedProviderAdapter({
+          instanceId,
+          driver: kind,
+          model,
+          cwd,
+          capabilities: ClaudeProviderCapabilities,
+          turns: starts,
+        });
+      const base = McpToolkitSupport.makeMcpTestBaseLayer({
+        settings: {
+          fallbackModelSelection: modelSelection,
+          providerInstances: {
+            [target]: { driver: "opencode", enabled: true },
+            [other]: { driver: "opencode", enabled: true },
+          },
+        },
+        adapterRegistry: ProviderAdapterRegistry.layerFromAdapters([
+          adapter(source, driver, "source-model"),
+          adapter(target, ProviderDriverKind.make("opencode"), modelSelection.model),
+          adapter(other, ProviderDriverKind.make("opencode"), modelSelection.model),
+        ]),
+      });
+      const sweeps = new Map<string, Effect.Effect<void>>();
+      const layer = Layer.merge(
+        base,
+        Layer.succeed(Scheduler.Scheduler, {
+          register: <E, R>(name: string, work: Effect.Effect<void, E, R>) =>
+            Effect.gen(function* () {
+              const context = yield* Effect.context<R>();
+              sweeps.set(name, work.pipe(Effect.provideContext(context), Effect.orDie));
+            }),
+        }),
+      );
+      yield* Effect.gen(function* () {
+        yield* Layer.build(UsageLimitRecoveryWorker.layer);
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const sink = yield* EventSink.EventSinkV2;
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create-fallback-thread"),
+          threadId,
+          projectId,
+          title: "Test automatic handoff",
+          modelSelection: { instanceId: source, model: "source-model" },
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("start-fallback-thread"),
+          messageId: MessageId.make("source-user-message"),
+          threadId,
+          text: "Review this workspace",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* worker.drain();
+        const original = yield* orchestrator.getThreadProjection(threadId);
+        const first = original.runs[0]!;
+        assert.lengthOf(starts, 1);
+        const now = yield* DateTime.now;
+        const resetAt = DateTime.formatIso(DateTime.add(now, { hours: 5 }));
+        // Replay the normalized failure Claude and Codex emit, ahead of the reset.
+        yield* sink.write({
+          events: [
+            turnItemUpdatedEvent(
+              "event:source-quota",
+              {
+                id: TurnItemId.make("item:source-quota"),
+                threadId,
+                runId: first.id,
+                nodeId: first.rootNodeId,
+                providerThreadId: first.providerThreadId,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                status: "failed",
+                title: null,
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                type: "error",
+                failure: {
+                  class: "usage_limit",
+                  message: "Provider quota reached.",
+                  code: null,
+                  retryable: null,
+                  resetAt,
+                },
+              },
+              now,
+            ),
+            runEvent(
+              "event:source-limited",
+              "run.updated",
+              {
+                ...first,
+                status: "failed",
+                completedAt: now,
+              },
+              now,
+            ),
+          ],
+        });
+        yield* TestClock.adjust("1 second");
+        const limited = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(limited.runs[0]?.status, "failed");
+        const shell = yield* (yield* ProjectionStore.ProjectionStoreV2).getThreadShell(threadId);
+        assert.equal(shell?.status, "failed", JSON.stringify(shell));
+        assert.equal(shell?.lastErrorClass, "usage_limit");
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const preferences = yield* settings.getSettings;
+        assert.deepEqual(preferences.fallbackModelSelection, modelSelection);
+
+        assert.isTrue(sweeps.has("usage-limit-recovery"));
+        for (const otherSelection of [
+          { ...modelSelection, instanceId: other },
+          { ...modelSelection, model: "different-model" },
+        ]) {
+          yield* settings.updateSettings({ fallbackModelSelection: otherSelection });
+          yield* sweeps.get("usage-limit-recovery")!;
+          yield* worker.drain();
+          assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 1);
+        }
+        yield* settings.updateSettings({ fallbackModelSelection: modelSelection });
+        const configureResume = (autoResume: boolean) =>
+          orchestrator.dispatch({
+            type: "thread.metadata.update",
+            commandId: CommandId.make(`configure-resume-${autoResume}`),
+            threadId,
+            limitRecovery: { runId: first.id, resetAt, autoResume },
+          });
+        yield* configureResume(true);
+        yield* sweeps.get("usage-limit-recovery")!;
+        yield* worker.drain();
+        assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 1);
+        yield* configureResume(false);
+        yield* sweeps.get("usage-limit-recovery")!;
+        yield* sweeps.get("usage-limit-recovery")!;
+        yield* worker.drain();
+        const resumed = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(resumed.thread.worktreePath, cwd);
+        assert.lengthOf(resumed.runs, 2);
+        assert.lengthOf(starts, 2);
+        assert.deepInclude(resumed.runs[1], {
+          manualContinuationOfRunId: first.id,
+          modelSelection,
+        });
+        assert.equal(starts[1]?.turn.threadId, threadId);
+        assert.equal(starts[1]?.turn.runtimePolicy.cwd, cwd);
+        assert.exists(resumed.runs[1]?.contextHandoffId);
+      }).pipe(
+        Effect.provide(layer),
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromUnknown({
+            T3CODE_USAGE_LIMIT_FALLBACK_PROJECT: projectId,
+            T3CODE_USAGE_LIMIT_FALLBACK_INSTANCE: target,
+            T3CODE_USAGE_LIMIT_FALLBACK_MODEL: modelSelection.model,
+          }),
+        ),
+      );
+    }),
+);

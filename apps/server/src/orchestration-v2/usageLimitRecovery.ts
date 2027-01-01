@@ -3,11 +3,14 @@ import type {
   OrchestrationV2Command,
   OrchestrationV2LimitRecovery,
   OrchestrationV2Run,
+  OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import {
   isRefusedContinuationRetry,
   REFUSED_CONTINUATION_BACKOFF_MINUTES,
 } from "@t3tools/shared/orchestrationV2ThreadError";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import * as Config from "effect/Config";
 import * as DateTime from "effect/DateTime";
 import {
   explicitlyRequested,
@@ -15,6 +18,80 @@ import {
   LIMIT_RECOVERY_RESUME_ID_PREFIX,
 } from "./LimitRecoveryRequest.ts";
 import type * as ProjectionStore from "./ProjectionStore.ts";
+
+// The server must explicitly approve both the project and the destination.
+export const fallbackConfig = Config.all({
+  project: Config.String("T3CODE_USAGE_LIMIT_FALLBACK_PROJECT").pipe(Config.withDefault("")),
+  instanceId: Config.String("T3CODE_USAGE_LIMIT_FALLBACK_INSTANCE").pipe(Config.withDefault("")),
+  model: Config.String("T3CODE_USAGE_LIMIT_FALLBACK_MODEL").pipe(Config.withDefault("")),
+});
+
+export function approvedFallbackModel(
+  config: { readonly project: string; readonly instanceId: string; readonly model: string },
+  selection: ModelSelection | null,
+): ModelSelection | null {
+  return config.project !== "" &&
+    config.instanceId !== "" &&
+    config.model !== "" &&
+    selection?.instanceId === config.instanceId &&
+    selection.model === config.model
+    ? selection
+    : null;
+}
+
+export const LIMIT_FALLBACK_PREFIX = "usage-limit-fallback:";
+
+export function limitFallbackCommand(
+  thread: OrchestrationV2ThreadShell,
+  runId: OrchestrationV2Run["id"],
+  project: string,
+  modelSelection: ModelSelection | null,
+  nowMs: number,
+  runs: ReadonlyArray<OrchestrationV2Run> = [],
+):
+  | (Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }> & {
+      readonly modelSelection: ModelSelection;
+    })
+  | null {
+  if (
+    !modelSelection ||
+    thread.projectId !== project ||
+    thread.providerInstanceId === modelSelection.instanceId ||
+    thread.latestRunId !== runId ||
+    thread.status !== "failed" ||
+    thread.lastErrorClass !== "usage_limit" ||
+    thread.activeRunId !== null ||
+    thread.latestRunStopRequested ||
+    thread.pendingRuntimeRequest !== null ||
+    thread.archivedAt !== null ||
+    thread.settledOverride === "settled" ||
+    thread.handoff?.state === "departing" ||
+    thread.handoff?.state === "departed" ||
+    thread.lineage.relationshipToParent === "subagent" ||
+    thread.lineage.workflowStep ||
+    (thread.limitRecovery?.autoResume === true &&
+      thread.limitRecovery.runId === runId &&
+      explicitLimitResume(thread.limitRecovery, runs)) ||
+    (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs)
+  ) {
+    return null;
+  }
+
+  const id = `${LIMIT_FALLBACK_PREFIX}${thread.id}:${runId}`;
+  return {
+    type: "message.dispatch",
+    commandId: CommandId.make(id),
+    messageId: MessageId.make(id),
+    threadId: thread.id,
+    modelSelection,
+    manualContinuationOfRunId: runId,
+    text: "",
+    attachments: [],
+    dispatchMode: { type: "start_immediately" },
+    createdBy: "agent",
+    creationSource: "server",
+  };
+}
 
 export const MAX_OVERDUE_ARM_MS = 24 * 60 * 60 * 1000;
 
