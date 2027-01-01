@@ -1,3 +1,5 @@
+import * as Config from "effect/Config";
+import { reachedRelayThreshold, relayNote } from "./RelayAtThirty.ts";
 import { graphemeSegmenter } from "@t3tools/shared/graphemes";
 
 import {
@@ -2281,6 +2283,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const backgroundCompactions = yield* BackgroundCompactions;
   const providerSwitchService = yield* ProviderSwitchServiceV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const relayThreadId = yield* Config.String("T3CODE_RELAY_30_THREAD").pipe(
+    Config.withDefault(""),
+    Effect.orDie,
+  );
   const runtimePolicy = yield* RuntimePolicyV2;
   // Dispatch records the checkpoint root. ProviderTurnStartService discovers the live folders after commit.
   const resolveCheckpointCwd = (thread: OrchestrationV2AppThread, modelSelection: ModelSelection) =>
@@ -9422,7 +9428,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   });
 
   const dispatchMessage = Effect.fn("Orchestrator.dispatchMessage")(function* (
-    command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+    originalCommand: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     options?: {
@@ -9434,6 +9440,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       readonly answeredRunId?: RunId | undefined;
     },
   ) {
+    let command = originalCommand;
     yield* ensureWithinTurnInputLimit(command, command.text);
     const keepRunIds = [
       command.manualContinuationOfRunId,
@@ -9459,6 +9466,55 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             omitOlderCompletedRuns: "dispatch",
           },
     );
+    let automaticRelayNote: string | null = null;
+    if (
+      command.threadId === relayThreadId &&
+      command.createdBy === "user" &&
+      command.creationSource === "web" &&
+      command.dispatchMode.type === "start_immediately" &&
+      command.freshContext === undefined &&
+      command.manualContinuationOfRunId === undefined &&
+      command.usageLimitContinuationOfRunId === undefined &&
+      command.restartContinuationOfRunId === undefined &&
+      command.guestMessageId === undefined &&
+      command.idleCompaction === undefined &&
+      command.delegatedCompletion === undefined &&
+      command.sourcePlanRef === undefined &&
+      (command.modelSelection === undefined ||
+        modelSelectionsEqual(command.modelSelection, projection.thread.modelSelection)) &&
+      command.text.length <= PROVIDER_SEND_TURN_MAX_INPUT_CHARS - 2048 &&
+      command.text.trim() !== "" &&
+      !command.text.trimStart().startsWith("/") &&
+      projection.thread.lineage.relationshipToParent === null &&
+      projection.thread.lineage.workflowStep !== true &&
+      !projection.runs.some(
+        (run) => isLiveRun(run) || run.status === "queued" || run.status === "waiting",
+      ) &&
+      !projection.runtimeRequests.some((request) => request.status === "pending") &&
+      !projection.providerThreads.some((thread) => (thread.pendingBackgroundTasks?.length ?? 0) > 0)
+    ) {
+      const previous = latestExecutedRun(projection.runs);
+      const providerThread = projection.providerThreads.find(
+        (thread) => thread.id === projection.thread.activeProviderThreadId,
+      );
+      if (
+        previous?.status === "completed" &&
+        providerThread !== undefined &&
+        providerThread.id === previous.providerThreadId &&
+        modelSelectionsEqual(previous.modelSelection, projection.thread.modelSelection) &&
+        reachedRelayThreshold(providerThread.contextUsage)
+      ) {
+        const { messages } = yield* projectionStore
+          .getThreadRecords(command.threadId, ["messages"], { runIds: [previous.id] })
+          .pipe(mapDispatchError(command));
+        const request = messages.find((message) => message.id === previous.userMessageId);
+        const answer = messages.findLast(
+          (message) => message.role === "assistant" && !message.streaming,
+        );
+        automaticRelayNote = relayNote(request?.text ?? "", answer?.text ?? "");
+        if (automaticRelayNote !== null) command = { ...command, freshContext: true };
+      }
+    }
     // An answer declined as a steer comes back as a follow-up of its stored message.
     const askedOn =
       options?.askingProviderThreadId ??
@@ -10783,6 +10839,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : { usageLimitContinuationOfRunId: command.usageLimitContinuationOfRunId }),
         ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
         ...(freshContext ? { freshContext: true } : {}),
+        ...(automaticRelayNote === null ? {} : { relayNote: automaticRelayNote }),
         ...output,
       };
       const attempt: OrchestrationV2RunAttempt = {
@@ -11231,6 +11288,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
         ...wakeWorkStartedAt(projection, command),
         ...(freshContext ? { freshContext: true } : {}),
+        ...(automaticRelayNote === null ? {} : { relayNote: automaticRelayNote }),
         ...output,
       };
       const attempt: OrchestrationV2RunAttempt = {

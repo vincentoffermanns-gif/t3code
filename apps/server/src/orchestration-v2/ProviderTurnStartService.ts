@@ -2391,10 +2391,11 @@ export const layer: Layer.Layer<
         session,
       }).pipe(Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore));
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
-      const request =
+      const requestText =
         run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
           ? promptText
           : `${promptText}\n\n${outputInstructions(run.outputSchema)}`;
+      const request = withInlineContext(run.relayNote ?? "", requestText);
       // Added here, not to the stored wake: the snooze can start or end while the wake is queued.
       const wakeSource = providerMessage.notification?.source;
       const userText =
