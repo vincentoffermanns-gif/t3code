@@ -13,15 +13,12 @@ describe("Relay at 30 percent", () => {
   });
 
   it("writes a bounded note and skips rollover without a usable previous turn", () => {
-    expect(relayNote("previous task", "")).toBeNull();
-    expect(relayNote(" ", "last answer")).toBeNull();
-    const note = relayNote(
-      "previous task\n" + "a".repeat(9000),
-      "last answer\n" + "b".repeat(9000),
-    );
-    expect(note).toContain("Previous request: previous task");
-    expect(note).toContain("Last answer: last answer");
-    expect(note!.split("\n")).toHaveLength(4);
+    expect(relayNote("An ordinary reply")).toBeNull();
+    expect(relayNote("[RELAY_STATE]api_key: example[/RELAY_STATE]")).toBeNull();
+    expect(relayNote("[RELAY_STATE]" + "a".repeat(1100) + "[/RELAY_STATE]")).toBeNull();
+    const note = relayNote("Private reply\n[RELAY_STATE]\nVerified result\n[/RELAY_STATE]");
+    expect(note).toContain("Verified result");
+    expect(note).not.toContain("Private reply");
     expect(note!.length).toBeLessThan(2048);
   });
 });

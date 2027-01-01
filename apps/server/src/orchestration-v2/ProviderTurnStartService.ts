@@ -1,3 +1,4 @@
+import { relayInstructions, relayThreadConfig } from "./RelayAtThirty.ts";
 import {
   CommandId,
   RunId,
@@ -2395,7 +2396,18 @@ export const layer: Layer.Layer<
         run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
           ? promptText
           : `${promptText}\n\n${outputInstructions(run.outputSchema)}`;
-      const request = withInlineContext(run.relayNote ?? "", requestText);
+      const prepareRelay =
+        session.driver === "codex" &&
+        providerMessage.createdBy === "user" &&
+        providerMessage.creationSource === "web" &&
+        providerMessage.scheduledTaskId === undefined &&
+        run.outputSchema === undefined &&
+        !slashCommand &&
+        projection.thread.id === (yield* relayThreadConfig.pipe(Effect.orDie));
+      const request = withInlineContext(
+        run.relayNote ?? "",
+        prepareRelay ? `${requestText}\n\n${relayInstructions}` : requestText,
+      );
       // Added here, not to the stored wake: the snooze can start or end while the wake is queued.
       const wakeSource = providerMessage.notification?.source;
       const userText =

@@ -1,5 +1,12 @@
 import { assert, it } from "@effect/vitest";
-import { CommandId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EventId,
+  MessageId,
+  ProjectId,
+  ProviderTurnId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -7,11 +14,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
-import {
-  messageUpdatedEvent,
-  providerThreadUpdatedEvent,
-  runEvent,
-} from "../../testkit/PersistenceFixtures.ts";
+import { messageUpdatedEvent, runEvent } from "../../testkit/PersistenceFixtures.ts";
 import { ClaudeProviderCapabilities } from "./Adapters/ClaudeAdapter.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
@@ -72,25 +75,36 @@ it.effect("adds a bounded relay to the next Codex prompt in a fresh provider ses
       yield* worker.drain();
       const original = yield* orchestrator.getThreadProjection(threadId);
       const first = original.runs[0]!;
-      const native = original.providerThreads.find(
-        (thread) => thread.id === first.providerThreadId,
-      )!;
       const originalMessage = original.messages.find(
         (message) => message.id === first.userMessageId,
       )!;
       const now = yield* DateTime.now;
       yield* sink.write({
         events: [
-          providerThreadUpdatedEvent("relay-context-usage", {
-            ...native,
-            contextUsage: { usedTokens: 300, maxTokens: 1000 },
-            updatedAt: now,
-          }),
+          {
+            id: EventId.make("relay-context-usage"),
+            type: "provider-turn.updated",
+            threadId,
+            runId: first.id,
+            occurredAt: now,
+            payload: {
+              id: ProviderTurnId.make(`provider-turn:${first.activeAttemptId}`),
+              providerThreadId: first.providerThreadId!,
+              nodeId: first.rootNodeId!,
+              runAttemptId: first.activeAttemptId,
+              nativeTurnRef: null,
+              ordinal: 1,
+              startedAt: first.startedAt,
+              status: "completed",
+              completedAt: now,
+              tokenUsage: { usedTokens: 300, maxTokens: 1000, updatedAt: DateTime.formatIso(now) },
+            },
+          },
           messageUpdatedEvent("relay-last-answer", {
             ...originalMessage,
             id: MessageId.make("first-relay-answer"),
             role: "assistant",
-            text: "Last completed result",
+            text: "A private reply is excluded.\n[RELAY_STATE]\nLast completed result\n[/RELAY_STATE]",
             createdAt: now,
             updatedAt: now,
           }),
@@ -114,7 +128,9 @@ it.effect("adds a bounded relay to the next Codex prompt in a fresh provider ses
         updated.messages.find((message) => message.id === next.userMessageId)?.text,
         "Next request",
       );
-      assert.include(turns[1]?.turn.message.text, "Previous task marker");
+      assert.include(turns[1]?.turn.message.text, "Last completed result");
+      assert.notInclude(turns[1]?.turn.message.text, "Previous task marker");
+      assert.notInclude(turns[1]?.turn.message.text, "A private reply");
       assert.include(turns[1]?.turn.message.text, "Next request");
     }).pipe(Effect.provide(layer));
   }).pipe(
