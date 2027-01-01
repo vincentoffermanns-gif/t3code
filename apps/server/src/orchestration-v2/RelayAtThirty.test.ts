@@ -16,6 +16,7 @@ describe("Relay at 30 percent", () => {
     expect(relayNote("An ordinary reply")).toBeNull();
     expect(relayNote("[RELAY_STATE]api_key: example[/RELAY_STATE]")).toBeNull();
     expect(relayNote("[RELAY_STATE]" + "a".repeat(1100) + "[/RELAY_STATE]")).toBeNull();
+    expect(relayNote("[RELAY_STATE]" + "\\".repeat(1000) + "[/RELAY_STATE]")).toBeNull();
     const note = relayNote("Private reply\n[RELAY_STATE]\nVerified result\n[/RELAY_STATE]");
     expect(note).toContain("Verified result");
     expect(note).not.toContain("Private reply");
