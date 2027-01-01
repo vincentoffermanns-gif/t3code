@@ -715,6 +715,7 @@ it.effect.each(["claudeAgent", "codex"] as const)(
       const cwd = yield* checkpointWorkspace("usage-limit-fallback");
       const source = ProviderInstanceId.make(sourceKind);
       const target = ProviderInstanceId.make("opencode");
+      const other = ProviderInstanceId.make("unapproved-opencode");
       const driver = ProviderDriverKind.make(sourceKind);
       const projectId = ProjectId.make("project:approved-fallback");
       const threadId = ThreadId.make("thread:approved-fallback");
@@ -732,11 +733,15 @@ it.effect.each(["claudeAgent", "codex"] as const)(
       const base = McpToolkitSupport.makeMcpTestBaseLayer({
         settings: {
           fallbackModelSelection: modelSelection,
-          providerInstances: { [target]: { driver: "opencode", enabled: true } },
+          providerInstances: {
+            [target]: { driver: "opencode", enabled: true },
+            [other]: { driver: "opencode", enabled: true },
+          },
         },
         adapterRegistry: ProviderAdapterRegistry.layerFromAdapters([
           adapter(source, driver, "source-model"),
           adapter(target, ProviderDriverKind.make("opencode"), modelSelection.model),
+          adapter(other, ProviderDriverKind.make("opencode"), modelSelection.model),
         ]),
       });
       const sweeps = new Map<string, Effect.Effect<void>>();
@@ -785,6 +790,7 @@ it.effect.each(["claudeAgent", "codex"] as const)(
         const first = original.runs[0]!;
         assert.lengthOf(starts, 1);
         const now = yield* DateTime.now;
+        const resetAt = DateTime.formatIso(DateTime.add(now, { hours: 5 }));
         // Replay the normalized failure Claude and Codex emit, ahead of the reset.
         yield* sink.write({
           events: [
@@ -811,7 +817,7 @@ it.effect.each(["claudeAgent", "codex"] as const)(
                   message: "Provider quota reached.",
                   code: null,
                   retryable: null,
-                  resetAt: DateTime.formatIso(DateTime.add(now, { hours: 5 })),
+                  resetAt,
                 },
               },
               now,
@@ -834,10 +840,33 @@ it.effect.each(["claudeAgent", "codex"] as const)(
         const shell = yield* (yield* ProjectionStore.ProjectionStoreV2).getThreadShell(threadId);
         assert.equal(shell?.status, "failed", JSON.stringify(shell));
         assert.equal(shell?.lastErrorClass, "usage_limit");
-        const preferences = yield* (yield* ServerSettings.ServerSettingsService).getSettings;
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const preferences = yield* settings.getSettings;
         assert.deepEqual(preferences.fallbackModelSelection, modelSelection);
 
         assert.isTrue(sweeps.has("usage-limit-recovery"));
+        for (const otherSelection of [
+          { ...modelSelection, instanceId: other },
+          { ...modelSelection, model: "different-model" },
+        ]) {
+          yield* settings.updateSettings({ fallbackModelSelection: otherSelection });
+          yield* sweeps.get("usage-limit-recovery")!;
+          yield* worker.drain();
+          assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 1);
+        }
+        yield* settings.updateSettings({ fallbackModelSelection: modelSelection });
+        const configureResume = (autoResume: boolean) =>
+          orchestrator.dispatch({
+            type: "thread.metadata.update",
+            commandId: CommandId.make(`configure-resume-${autoResume}`),
+            threadId,
+            limitRecovery: { runId: first.id, resetAt, autoResume },
+          });
+        yield* configureResume(true);
+        yield* sweeps.get("usage-limit-recovery")!;
+        yield* worker.drain();
+        assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 1);
+        yield* configureResume(false);
         yield* sweeps.get("usage-limit-recovery")!;
         yield* sweeps.get("usage-limit-recovery")!;
         yield* worker.drain();
@@ -856,7 +885,11 @@ it.effect.each(["claudeAgent", "codex"] as const)(
         Effect.provide(layer),
         Effect.provideService(
           ConfigProvider.ConfigProvider,
-          ConfigProvider.fromUnknown({ T3CODE_USAGE_LIMIT_FALLBACK_PROJECT: projectId }),
+          ConfigProvider.fromUnknown({
+            T3CODE_USAGE_LIMIT_FALLBACK_PROJECT: projectId,
+            T3CODE_USAGE_LIMIT_FALLBACK_INSTANCE: target,
+            T3CODE_USAGE_LIMIT_FALLBACK_MODEL: modelSelection.model,
+          }),
         ),
       );
     }),

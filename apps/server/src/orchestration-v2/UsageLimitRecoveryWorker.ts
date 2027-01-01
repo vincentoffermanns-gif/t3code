@@ -1,7 +1,6 @@
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import * as DueHint from "../scheduling/DueHint.ts";
@@ -13,7 +12,8 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { routineSpan } from "@t3tools/shared/observability";
 import {
-  fallbackProject,
+  approvedFallbackModel,
+  fallbackConfig,
   limitFallbackCommand,
   limitRecoveryCommand,
 } from "./usageLimitRecovery.ts";
@@ -39,8 +39,8 @@ const makeSweep = Effect.gen(function* () {
     ),
   );
   yield* forkParked(Stream.runForEach(settings.streamChanges, () => due.invalidate));
-  const project = Option.getOrNull(yield* fallbackProject.pipe(Effect.orDie));
-  const fallbackScope = project === null ? null : { project, startedAt: yield* DateTime.now };
+  const config = yield* fallbackConfig.pipe(Effect.orDie);
+  const fallbackScope = { project: config.project, startedAt: yield* DateTime.now };
   return Effect.fn("UsageLimitRecoveryWorker.sweep", { attributes: routineSpan })(function* () {
     const now = yield* DateTime.now;
     const nowMs = DateTime.toEpochMillis(now);
@@ -53,7 +53,8 @@ const makeSweep = Effect.gen(function* () {
       snooze: preferences.snoozeLimitedThreads,
     });
     let acted = false;
-    if (fallbackScope !== null && preferences.fallbackModelSelection !== null) {
+    const selection = approvedFallbackModel(config, preferences.fallbackModelSelection);
+    if (selection !== null) {
       const limited = yield* projections.getLimitRecoveryCandidates({
         fallbackScope,
         now,
@@ -71,7 +72,7 @@ const makeSweep = Effect.gen(function* () {
                 thread,
                 candidate.latestRunId,
                 fallbackScope.project,
-                preferences.fallbackModelSelection,
+                selection,
                 nowMs,
               );
         if (command === null) continue;

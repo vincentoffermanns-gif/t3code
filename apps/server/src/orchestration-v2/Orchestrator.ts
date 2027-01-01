@@ -334,8 +334,9 @@ import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
 import {
+  approvedFallbackModel,
   explicitLimitResume,
-  fallbackProject,
+  fallbackConfig,
   LIMIT_FALLBACK_PREFIX,
   limitFallbackCommand,
   limitRecoveryCommand,
@@ -9594,18 +9595,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const source = projection.runs.find((run) => run.id === command.manualContinuationOfRunId);
       const failure = latestRootProviderFailure(source ?? null, projection.turnItems);
       if (command.commandId.startsWith(LIMIT_FALLBACK_PREFIX)) {
-        const project = Option.getOrNull(yield* fallbackProject.pipe(Effect.orDie));
+        const config = yield* fallbackConfig.pipe(Effect.orDie);
         const preferences = yield* serverSettings.getSettings.pipe(mapDispatchError(command));
-        const expected =
-          project === null
-            ? null
-            : limitFallbackCommand(
-                threadShellFromProjection(projection),
-                command.manualContinuationOfRunId,
-                project,
-                preferences.fallbackModelSelection,
-                DateTime.toEpochMillis(yield* DateTime.now),
-              );
+        const expected = limitFallbackCommand(
+          threadShellFromProjection(projection),
+          command.manualContinuationOfRunId,
+          config.project,
+          approvedFallbackModel(config, preferences.fallbackModelSelection),
+          DateTime.toEpochMillis(yield* DateTime.now),
+          projection.runs,
+        );
         const sourceAdapter =
           expected === null || !source
             ? null

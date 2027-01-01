@@ -19,8 +19,26 @@ import {
 } from "./LimitRecoveryRequest.ts";
 import type * as ProjectionStore from "./ProjectionStore.ts";
 
-// A project must explicitly opt in before its context can be sent to a different provider.
-export const fallbackProject = Config.option(Config.String("T3CODE_USAGE_LIMIT_FALLBACK_PROJECT"));
+// The server must explicitly approve both the project and the destination.
+export const fallbackConfig = Config.all({
+  project: Config.String("T3CODE_USAGE_LIMIT_FALLBACK_PROJECT").pipe(Config.withDefault("")),
+  instanceId: Config.String("T3CODE_USAGE_LIMIT_FALLBACK_INSTANCE").pipe(Config.withDefault("")),
+  model: Config.String("T3CODE_USAGE_LIMIT_FALLBACK_MODEL").pipe(Config.withDefault("")),
+});
+
+export function approvedFallbackModel(
+  config: { readonly project: string; readonly instanceId: string; readonly model: string },
+  selection: ModelSelection | null,
+): ModelSelection | null {
+  return config.project !== "" &&
+    config.instanceId !== "" &&
+    config.model !== "" &&
+    selection?.instanceId === config.instanceId &&
+    selection.model === config.model
+    ? selection
+    : null;
+}
+
 export const LIMIT_FALLBACK_PREFIX = "usage-limit-fallback:";
 
 export function limitFallbackCommand(
@@ -29,6 +47,7 @@ export function limitFallbackCommand(
   project: string,
   modelSelection: ModelSelection | null,
   nowMs: number,
+  runs: ReadonlyArray<OrchestrationV2Run> = [],
 ):
   | (Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }> & {
       readonly modelSelection: ModelSelection;
@@ -50,6 +69,9 @@ export function limitFallbackCommand(
     thread.handoff?.state === "departed" ||
     thread.lineage.relationshipToParent === "subagent" ||
     thread.lineage.workflowStep ||
+    (thread.limitRecovery?.autoResume === true &&
+      thread.limitRecovery.runId === runId &&
+      explicitLimitResume(thread.limitRecovery, runs)) ||
     (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs)
   ) {
     return null;
