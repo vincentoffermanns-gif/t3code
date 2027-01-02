@@ -38,6 +38,8 @@ export type ContextWindowSnapshot = NullableContextWindowUsage & {
   readonly usedPercentage: number | null;
   readonly remainingPercentage: number | null;
   readonly updatedAt: string;
+  /** When the provider's prompt cache goes cold. Only Claude reports it. */
+  readonly promptCacheExpiresAt?: string;
 };
 
 /** Provider turns outside rewound runs, whose usage describes context the conversation dropped. */
@@ -204,6 +206,9 @@ export function deriveLatestContextWindowSnapshot(
       autoCompactThreshold: liveUsage.autoCompactThreshold ?? null,
       cost: null,
       updatedAt: liveUsage.updatedAt,
+      ...(liveUsage.promptCacheExpiresAt === undefined
+        ? {}
+        : { promptCacheExpiresAt: liveUsage.promptCacheExpiresAt }),
     };
   }
   const providerUsage = providerThread?.contextUsage;

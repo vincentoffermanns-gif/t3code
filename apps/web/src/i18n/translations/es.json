@@ -12514,6 +12514,8 @@
   "d01cbbcbbb3545c6": "Subir",
   "020d18c320e5dd3f": "Bajar",
   "f706aecb14cff5d5": ["Entrada: ", ["tokens"], ", ", ["cached"], " en caché"],
+  "bf27310279ee5e55": ["Caché de prompts: activa durante ", ["time"]],
+  "4a497788bb7aeecb": "Caché de prompts: fría",
   "4dfea773d58f15a8": ["Entrada: ", ["tokens"]],
   "a9de1f058a7e1f55": ["Salida: ", ["tokens"]],
   "eaf3beb8101eccd9": "Ninguna opción seleccionada",

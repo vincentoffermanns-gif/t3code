@@ -618,3 +618,25 @@ it("gives screen readers the context row's details in its name, on an element wi
   await expect.element(row).toHaveAttribute("role");
   await expect.element(row).toHaveAccessibleName(/cached.*output.*compact/i);
 });
+
+it("shows whether the prompt cache is warm or cold", async () => {
+  const usage = {
+    usedTokens: 91_325,
+    maxTokens: 1_000_000,
+    usedPercentage: 9.1325,
+    remainingTokens: 908_675,
+    remainingPercentage: 90.8675,
+    updatedAt: "2026-12-24T00:00:00.000Z",
+  } as const;
+  const warm = "2100-01-01T00:00:00.000Z";
+
+  await using screen = await render(
+    <ThreadDetailsContext usage={{ ...usage, promptCacheExpiresAt: warm }} />,
+  );
+  await expect.element(page.getByText(/^Prompt cache: warm for \d+:\d\d$/)).toBeVisible();
+
+  await screen.rerender(
+    <ThreadDetailsContext usage={{ ...usage, promptCacheExpiresAt: "2026-12-24T00:00:00.000Z" }} />,
+  );
+  await expect.element(page.getByText("Prompt cache: cold")).toBeVisible();
+});
