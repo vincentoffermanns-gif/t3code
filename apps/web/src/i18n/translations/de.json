@@ -12768,6 +12768,8 @@
   "d01cbbcbbb3545c6": "Nach oben",
   "020d18c320e5dd3f": "Nach unten",
   "f706aecb14cff5d5": ["Eingabe: ", ["tokens"], ", ", ["cached"], " im Cache"],
+  "bf27310279ee5e55": ["Prompt-Cache: noch warm für ", ["time"]],
+  "4a497788bb7aeecb": "Prompt-Cache: kalt",
   "4dfea773d58f15a8": ["Eingabe: ", ["tokens"]],
   "a9de1f058a7e1f55": ["Ausgabe: ", ["tokens"]],
   "eaf3beb8101eccd9": "Nichts ausgewählt",

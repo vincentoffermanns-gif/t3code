@@ -11990,6 +11990,8 @@
   "d01cbbcbbb3545c6": "Move up",
   "020d18c320e5dd3f": "Move down",
   "f706aecb14cff5d5": ["Input: ", ["tokens"], ", ", ["cached"], " cached"],
+  "bf27310279ee5e55": ["Prompt cache: warm for ", ["time"]],
+  "4a497788bb7aeecb": "Prompt cache: cold",
   "4dfea773d58f15a8": ["Input: ", ["tokens"]],
   "a9de1f058a7e1f55": ["Output: ", ["tokens"]],
   "eaf3beb8101eccd9": "None selected",

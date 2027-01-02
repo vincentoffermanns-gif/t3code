@@ -12577,6 +12577,8 @@
   "d01cbbcbbb3545c6": "Monter",
   "020d18c320e5dd3f": "Descendre",
   "f706aecb14cff5d5": ["Entrée : ", ["tokens"], ", ", ["cached"], " en cache"],
+  "bf27310279ee5e55": ["Cache de prompts : chaud pendant ", ["time"]],
+  "4a497788bb7aeecb": "Cache de prompts : froid",
   "4dfea773d58f15a8": ["Entrée : ", ["tokens"]],
   "a9de1f058a7e1f55": ["Sortie : ", ["tokens"]],
   "eaf3beb8101eccd9": "Aucune sélection",

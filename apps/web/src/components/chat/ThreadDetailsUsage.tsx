@@ -22,7 +22,7 @@ import * as Arr from "effect/Array";
 import * as Schema from "effect/Schema";
 import { msg, part, plural, useGT, useMessages } from "gt-react";
 import { ChevronDownIcon, TrendingUpIcon } from "lucide-react";
-import { useRef, useState, type ReactNode, type RefObject } from "react";
+import { useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useClientSettings, usePrimarySettings } from "../../hooks/useSettings";
@@ -438,7 +438,30 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
           }
         />
       </div>
+      {usage.promptCacheExpiresAt !== undefined ? (
+        <PromptCacheClock expiresAt={usage.promptCacheExpiresAt} />
+      ) : null}
     </ThreadDetailsSection>
+  );
+}
+
+function subscribeEverySecond(onTick: () => void) {
+  const timer = window.setInterval(onTick, 1_000);
+  return () => window.clearInterval(timer);
+}
+
+/** Counts down while the prompt cache is warm, then reads cold. */
+function PromptCacheClock({ expiresAt }: { readonly expiresAt: string }) {
+  const gt = useGT();
+  const secondsLeft = () => Math.max(0, Math.ceil((Date.parse(expiresAt) - Date.now()) / 1_000));
+  const seconds = useSyncExternalStore(subscribeEverySecond, secondsLeft, secondsLeft);
+  const left = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  return (
+    <div
+      className={`px-2.5 pb-1 text-xs tabular-nums ${seconds > 0 ? "text-foreground" : "text-muted-foreground"}`}
+    >
+      {seconds > 0 ? gt`Prompt cache: warm for ${{ time: left }}` : gt`Prompt cache: cold`}
+    </div>
   );
 }
 
