@@ -438,6 +438,7 @@ import { useProactivePanels } from "../hooks/useProactivePanels";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries";
 import { useRightPanelSurfaceClose } from "../hooks/useRightPanelSurfaceClose";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./chat/ComposerBannerStack";
+import { ComposerStatusLines } from "./chat/ComposerStatusLines";
 import { modelFallbackBannerItem } from "./chat/ComposerUsageLimits";
 import { ComposerSurface } from "./chat/ComposerSurface";
 import { hasAvailableCompactionProvider } from "./chat/compaction.logic";
@@ -4528,6 +4529,9 @@ export default function ChatView(props: ChatViewProps) {
                     <ChildThreadApprovals
                       threadRef={activeThreadRef}
                       onOpenThread={onOpenRelatedThreadStable}
+                    />
+                    <ComposerStatusLines
+                      usage={contextWindowIsSelectedProviders ? activeContextWindow : null}
                     />
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
