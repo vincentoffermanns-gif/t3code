@@ -458,7 +458,7 @@ function PromptCacheClock({ expiresAt }: { readonly expiresAt: string }) {
   const left = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
   return (
     <div
-      className={`text-xs tabular-nums ${seconds > 0 ? "text-foreground" : "text-muted-foreground"}`}
+      className={`px-2.5 pb-1 text-xs tabular-nums ${seconds > 0 ? "text-foreground" : "text-muted-foreground"}`}
     >
       {seconds > 0 ? gt`Prompt cache: warm for ${{ time: left }}` : gt`Prompt cache: cold`}
     </div>
